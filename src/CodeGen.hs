@@ -1089,7 +1089,35 @@ codeGenExpCall :: Ast.ExpCallContent -> CodeGenContext GeneratedExp
 codeGenExpCall call = do
     callee <- codeGenExp (Ast.callee call)
     args <- codeGenExps (Ast.args call)
-    return $ codeGenExpCall' (generatedValue callee) (generatedCfg callee) (inferredActualType callee) args (Ast.expCallLocation call)
+    let generated = codeGenExpCall' (generatedValue callee) (generatedCfg callee) (inferredActualType callee) args (Ast.expCallLocation call)
+    return $ case ternaryActualType (Ast.callee call) args of
+        Just actualType -> generated { inferredActualType = actualType }
+        Nothing -> generated
+
+-- | the type of a ternary ( lowered by the parsers as
+-- @ternary( ternary_cond( c ), ternary_then( a ), ternary_else( b ) )@ ) :
+-- a branch passes its own type through, and the ternary takes the first
+-- branch whose type names a callable or an import. So the callee of
+--
+-- > const doFetch = custom ? custom.fetch : fetch;
+-- > doFetch( url )
+--
+-- resolves as @fetch( url )@ would.
+ternaryActualType :: Ast.Exp -> [ GeneratedExp ] -> Maybe ActualType
+ternaryActualType (Ast.ExpVar (Ast.ExpVarContent (Ast.VarSimple (Ast.VarSimpleContent v)))) args = case (Token.content (Token.getVarNameToken v), args) of
+    ("<dhscanner-instrumentation>[ternary_then]", [a]) -> Just (inferredActualType a)
+    ("<dhscanner-instrumentation>[ternary_else]", [a]) -> Just (inferredActualType a)
+    ("<dhscanner-instrumentation>[ternary]", [_, a, b]) -> Just (fromMaybe ActualType.Any (find namesCallable (map inferredActualType [a, b])))
+    _ -> Nothing
+ternaryActualType _ _ = Nothing
+
+namesCallable :: ActualType -> Bool
+namesCallable (ActualType.Function _) = True
+namesCallable (ActualType.Lambda _) = True
+namesCallable (ActualType.FirstPartyImport _) = True
+namesCallable (ActualType.FirstPartyDirImport _) = True
+namesCallable (ActualType.ThirdPartyImport _) = True
+namesCallable _ = False
 
 nullBitcodeValue :: Location -> Bitcode.Value
 nullBitcodeValue = Bitcode.ConstValueCtor . Bitcode.ConstNullValue . Token.ConstNull
