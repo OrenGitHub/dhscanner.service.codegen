@@ -965,28 +965,14 @@ codeGenExpCallClassFielded (Bitcode.TmpVariableCtor   v) = codeGenExpCallMethod1
 codeGenExpCallClassFielded (Bitcode.SrcVariableCtor   v) = codeGenExpCallMethod2 v
 codeGenExpCallClassFielded (Bitcode.ParamVariableCtor v) = codeGenExpCallMethod3 v
 
+-- | @pkg.f( .. )@ with @pkg@ a 1st party dir import ( go ) : as a call to a
+-- function imported from a 1st party file, the value it returns is
+-- 'ActualType.ReturnTypeOf' the call, not the callee : @r := router.New()@
+-- then @r.Get( .. )@ is a method called on that returned value
 codeGenExpCallFirstPartyDirImportFielded :: Bitcode.Variable -> Token.FieldName -> ActualType.FirstPartyDirImportContent -> Cfg -> [ GeneratedExp ] -> Location -> GeneratedExp
-codeGenExpCallFirstPartyDirImportFielded (Bitcode.TmpVariableCtor   v) = codeGenExpCallFunc1 v
-codeGenExpCallFirstPartyDirImportFielded (Bitcode.SrcVariableCtor   v) = codeGenExpCallFunc2 v
-codeGenExpCallFirstPartyDirImportFielded (Bitcode.ParamVariableCtor v) = codeGenExpCallFunc3 v
-
-codeGenExpCallFunc1 :: Bitcode.TmpVariable -> Token.FieldName -> ActualType.FirstPartyDirImportContent -> Cfg -> [ GeneratedExp ] -> Location -> GeneratedExp
-codeGenExpCallFunc1 v (Token.FieldName (Token.Named func _)) (ActualType.FirstPartyDirImportContent d _) cfg args loc = let
+codeGenExpCallFirstPartyDirImportFielded v (Token.FieldName (Token.Named func _)) (ActualType.FirstPartyDirImportContent d _) cfg args loc = let
     actualType = ActualType.CallFuncFromImportedDir loc func d
-    modifiedFqn = ActualType.toFqn actualType
-    in codeGenExpCallMethod (Bitcode.TmpVariableCtor (v { Bitcode.tmpVariableFqn = modifiedFqn })) cfg args loc actualType
-
-codeGenExpCallFunc2 :: Bitcode.SrcVariable -> Token.FieldName -> ActualType.FirstPartyDirImportContent -> Cfg -> [ GeneratedExp ] -> Location -> GeneratedExp
-codeGenExpCallFunc2 v (Token.FieldName (Token.Named func _)) (ActualType.FirstPartyDirImportContent d _) cfg args loc = let
-    actualType = ActualType.CallFuncFromImportedDir loc func d
-    modifiedFqn = ActualType.toFqn actualType
-    in codeGenExpCallMethod (Bitcode.SrcVariableCtor (v { Bitcode.srcVariableFqn = modifiedFqn })) cfg args loc actualType
-
-codeGenExpCallFunc3 :: Bitcode.ParamVariable -> Token.FieldName -> ActualType.FirstPartyDirImportContent -> Cfg -> [ GeneratedExp ] -> Location -> GeneratedExp
-codeGenExpCallFunc3 v (Token.FieldName (Token.Named func _)) (ActualType.FirstPartyDirImportContent d _) cfg args loc = let
-    actualType = ActualType.CallFuncFromImportedDir loc func d
-    modifiedFqn = ActualType.toFqn actualType
-    in codeGenExpCallMethod (Bitcode.ParamVariableCtor (v { Bitcode.paramVariableFqn = modifiedFqn })) cfg args loc actualType
+    in codeGenExpCallDefault actualType (setNewFqnToVariable v (ActualType.toFqn actualType)) cfg args loc
 
 codeGenExpCallUntypedNamedParamFielded :: Bitcode.Variable -> Token.FieldName -> Token.ParamName -> Cfg -> [ GeneratedExp ] -> Location -> GeneratedExp
 codeGenExpCallUntypedNamedParamFielded (Bitcode.TmpVariableCtor   v) = codeGenExpCallMethod1' v
