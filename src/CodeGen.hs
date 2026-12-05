@@ -143,9 +143,12 @@ insertEmptyClass name = do
     let symbolTable' = SymbolTable.insertClass name classVar actualType (symbolTable ctx)
     put $ ctx { symbolTable = symbolTable' }
 
+-- | a method declared outside its class body ( a go method : its receiver
+-- names the class ). Hosted by the class already declared in scope, when
+-- there is one, so the method and the calls on that class meet at one class.
 codeGenStmtMethodSingle :: Ast.StmtMethodContent -> CodeGenContext Cfg
-codeGenStmtMethodSingle stmtMethod = do
-    insertEmptyClass (Ast.hostingClassName stmtMethod)
+codeGenStmtMethodSingle stmtMethod' = do
+    stmtMethod <- hostedByDeclaredClass stmtMethod'
     (classAnnotations, classAnnotationsCfg) <- codeGenAnnotations (Ast.hostingClassAnnotations stmtMethod)
     (annotations, annotationsCfg) <- codeGenAnnotations (Ast.stmtMethodAnnotations stmtMethod)
     beginScope
@@ -158,6 +161,16 @@ codeGenStmtMethodSingle stmtMethod = do
     let callables' = Data.Set.insert (stmtMethodToCallable stmtMethod symbolTable' cfg annotations classAnnotations) (callables ctx)
     put (ctx { callables = callables' })
     return Cfg.Empty
+
+-- | the declared class of that name ( its declaration's location ), or a new
+-- empty class at the method's own hosting class name when none is in scope
+hostedByDeclaredClass :: Ast.StmtMethodContent -> CodeGenContext Ast.StmtMethodContent
+hostedByDeclaredClass stmtMethod = do
+    ctx <- get
+    let hostingClass = Ast.hostingClassName stmtMethod
+    case SymbolTable.lookupVar (Token.VarName (Token.getClassNameToken hostingClass)) (symbolTable ctx) of
+        Just (_, ActualType.ClassName (ActualType.ClassNameContent declared)) -> return stmtMethod { Ast.hostingClassName = declared }
+        _ -> insertEmptyClass hostingClass >> return stmtMethod
 
 codeGenStmtMethod :: Ast.StmtMethodContent -> CodeGenContext ()
 codeGenStmtMethod stmtMethod = do
