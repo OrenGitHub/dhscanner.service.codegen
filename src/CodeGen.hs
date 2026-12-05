@@ -40,6 +40,7 @@ data CodeGenState = CodeGenState
     , returnTo    :: Maybe Cfg
     , continueTo  :: Maybe Cfg
     , breakTo     :: Maybe Cfg
+    , dataMembers :: Data.Map.Map Token.ClassName (Data.Map.Map String ActualType)
     }
     deriving ( Show )
 
@@ -66,7 +67,8 @@ initCodeGenState = CodeGenState {
     returnTypes = Data.Set.empty,
     returnTo = Nothing,
     continueTo = Nothing,
-    breakTo = Nothing
+    breakTo = Nothing,
+    dataMembers = Data.Map.empty
 }
 
 -- | API: generates code packed as a collection of callables
@@ -88,7 +90,7 @@ codeGenStmtClass stmtClass = do
     insertEmptyClass (Ast.stmtClassName stmtClass)
     beginScope
     insertSelf (Ast.stmtClassName stmtClass)
-    codeGenDataMembers (Ast.stmtClassDataMembers stmtClass)
+    codeGenDataMembers (Ast.stmtClassName stmtClass) (Ast.stmtClassDataMembers stmtClass)
     codeGenStmtClassMethodsTwoPasses (Ast.stmtClassMethods stmtClass)
     endScope
     return Cfg.Empty
@@ -117,16 +119,36 @@ codeGenMethods = codeGenMethods' . Data.Map.elems . Ast.actualMethods
 -- | lift the data members into the class scope, so every method
 -- ( codegen'd inside that scope ) sees them, and its params shadow them.
 -- the type comes from the initializer when there is one ( like 'codeGenStmtVardecInit' ),
--- otherwise from the nominal type. the initializer's cfg is dropped - no callable hosts it
-codeGenDataMembers :: Ast.DataMembers -> CodeGenContext ()
-codeGenDataMembers = mapM_ codeGenDataMember . Data.Map.elems . Ast.actualDataMembers
+-- otherwise from the nominal type. the initializer's cfg is dropped - no callable hosts it.
+-- the known types are kept per class too, for a field read off an instance
+-- of the class ( `s.store`, see 'dataMemberType' ) : a go method lives
+-- outside the class scope, and reads every member through its receiver
+codeGenDataMembers :: Token.ClassName -> Ast.DataMembers -> CodeGenContext ()
+codeGenDataMembers c ds = do
+    types <- mapM codeGenDataMember (Data.Map.elems (Ast.actualDataMembers ds))
+    ctx <- get
+    let known = Data.Map.fromList [ (name, t) | (name, t) <- types, t /= ActualType.Any ]
+    put ctx { dataMembers = Data.Map.insert c known (dataMembers ctx) }
 
-codeGenDataMember :: Ast.DataMember -> CodeGenContext ()
-codeGenDataMember d = let name = Token.VarName (Token.getMemberNameToken (Ast.dataMemberName d)) in
-    case (Ast.dataMemberInitValue d, Ast.dataMemberNominalType d) of
-        (Just init, _) -> void (insertVarWithActualTypeToSymbolTable name . inferredActualType =<< codeGenExp init)
-        (Nothing, Just nominalType) -> insertVarToSymbolTable name nominalType
-        (Nothing, Nothing) -> insertVarNoNominalTypeToSymbolTable name
+codeGenDataMember :: Ast.DataMember -> CodeGenContext (String, ActualType)
+codeGenDataMember d = do
+    let token = Token.getMemberNameToken (Ast.dataMemberName d)
+    actualType <- case (Ast.dataMemberInitValue d, Ast.dataMemberNominalType d) of
+        (Just init, _) -> inferredActualType <$> codeGenExp init
+        (Nothing, Just nominalType) -> inferredActualType <$> codeGenVar nominalType
+        (Nothing, Nothing) -> return ActualType.Any
+    void (insertVarWithActualTypeToSymbolTable (Token.VarName token) actualType)
+    return (Token.content token, actualType)
+
+-- | the type of a field read off a class ( or an instance of it ) : its data
+-- member's, when the class declares it with a known type
+dataMemberType :: ActualType -> Token.FieldName -> Data.Map.Map Token.ClassName (Data.Map.Map String ActualType) -> Maybe ActualType
+dataMemberType (ActualType.ClassName (ActualType.ClassNameContent c)) f members = dataMemberOf c f members
+dataMemberType (ActualType.ClassInstance (ActualType.ClassInstanceContent _ c)) f members = dataMemberOf c f members
+dataMemberType _ _ _ = Nothing
+
+dataMemberOf :: Token.ClassName -> Token.FieldName -> Data.Map.Map Token.ClassName (Data.Map.Map String ActualType) -> Maybe ActualType
+dataMemberOf c (Token.FieldName f) members = Data.Map.lookup c members >>= Data.Map.lookup (Token.content f)
 
 codeGenMethods' :: [ Ast.StmtMethodContent ] -> CodeGenContext ()
 codeGenMethods' = mapM_ codeGenStmtMethod
@@ -889,7 +911,9 @@ codeGenVarField'' v cfgLhs actualType fieldName loc = do
     let fieldReadInstruction = Bitcode.Instruction loc fieldRead
     let cfgFieldRead = Cfg.Normal (Cfg.atom (Cfg.Node fieldReadInstruction))
     let cfg = cfgLhs `Cfg.concat` cfgFieldRead
-    return $ GeneratedExp cfg (Bitcode.VariableCtor output) actualType'
+    ctx <- get
+    let typed = fromMaybe actualType' (dataMemberType actualType fieldName (dataMembers ctx))
+    return $ GeneratedExp cfg (Bitcode.VariableCtor output) typed
 
 codeGenVarField' :: Bitcode.Value -> Cfg -> ActualType -> Token.FieldName -> Location -> CodeGenContext GeneratedExp
 codeGenVarField' (Bitcode.VariableCtor v) cfg actualType fieldName loc = codeGenVarField'' v cfg actualType fieldName loc
