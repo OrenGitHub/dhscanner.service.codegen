@@ -895,8 +895,13 @@ codeGenExpVarSimpleMissing v = let generatedExp = nondet v in generatedExp { inf
 
 codeGenVarSimple' :: Token.VarName -> SymbolTable -> GeneratedExp
 codeGenVarSimple' v table = case SymbolTable.lookupVar v table of
-    Nothing -> codeGenExpVarSimpleMissing v
+    Nothing -> codeGenVarSimpleThis v table
     Just (v', actualType) -> GeneratedExp Cfg.Empty (Bitcode.VariableCtor v') actualType
+
+codeGenVarSimpleThis :: Token.VarName -> SymbolTable -> GeneratedExp
+codeGenVarSimpleThis v table = case (Token.content (Token.getVarNameToken v), SymbolTable.lookupSelf table) of
+    ("this", Just (self, actualType)) -> GeneratedExp Cfg.Empty (Bitcode.VariableCtor self) actualType
+    _ -> codeGenExpVarSimpleMissing v
 
 codeGenVarSimple :: Ast.VarSimpleContent -> CodeGenState -> GeneratedExp
 codeGenVarSimple v ctx = codeGenVarSimple' (Ast.varName v) (symbolTable ctx)
