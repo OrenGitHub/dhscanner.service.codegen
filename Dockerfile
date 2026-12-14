@@ -4,5 +4,5 @@ COPY dhscanner.cabal dhscanner.cabal
 RUN cabal update
 RUN cabal build --only-dependencies
 COPY src src
-RUN cabal build --ghc-options="-optl-static -optl-pthread"
+RUN cabal build --ghc-options='-optl-static -optl-pthread -rtsopts "-with-rtsopts=-N8 -A64m -qg"'
 CMD ["cabal", "run"]
