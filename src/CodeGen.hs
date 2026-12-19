@@ -91,9 +91,42 @@ codeGenStmtClass stmtClass = do
     beginScope
     insertSelf (Ast.stmtClassName stmtClass)
     codeGenDataMembers (Ast.stmtClassName stmtClass) (Ast.stmtClassDataMembers stmtClass)
-    codeGenStmtClassMethodsTwoPasses (Ast.stmtClassMethods stmtClass)
+    codeGenStmtClassMethodsTwoPasses (withInitializers stmtClass)
     endScope
     return Cfg.Empty
+
+-- | the data members' initializers run in a method of their own,
+-- `<dhscanner-instrumentation>[ctor]`, hosted by the class and located
+-- at it : `this.m = init` per initialized member, so an initializer
+-- writes its field like any constructor would ( kb_field_write_of_class )
+withInitializers :: Ast.StmtClassContent -> Ast.Methods
+withInitializers stmtClass = let
+    methods = Ast.actualMethods (Ast.stmtClassMethods stmtClass)
+    hostingClass = Ast.stmtClassName stmtClass
+    loc = Token.location (Token.getClassNameToken hostingClass)
+    name = Token.MethodName (Token.Named "<dhscanner-instrumentation>[ctor]" loc)
+    members = Data.Map.elems (Ast.actualDataMembers (Ast.stmtClassDataMembers stmtClass))
+    body = [ initializer loc m init | m <- members, Just init <- [ Ast.dataMemberInitValue m ] ]
+    annotations = case Data.Map.elems methods of { (m:_) -> Ast.hostingClassAnnotations m; [] -> [] }
+    ctor = Ast.StmtMethodContent {
+        Ast.stmtMethodReturnType = Nothing,
+        Ast.stmtMethodName = name,
+        Ast.stmtMethodParams = [],
+        Ast.stmtMethodBody = body,
+        Ast.stmtMethodAnnotations = [],
+        Ast.stmtMethodLocation = loc,
+        Ast.hostingClassName = hostingClass,
+        Ast.hostingClassSupers = Ast.stmtClassSupers stmtClass,
+        Ast.hostingClassAnnotations = annotations
+    }
+    in Ast.Methods $ if null body then methods else Data.Map.insert name ctor methods
+
+initializer :: Location -> Ast.DataMember -> Ast.Exp -> Ast.Stmt
+initializer loc m init = let
+    member = Token.getMemberNameToken (Ast.dataMemberName m)
+    this = Ast.ExpVar (Ast.ExpVarContent (Ast.VarSimple (Ast.VarSimpleContent (Token.VarName (Token.Named "this" loc)))))
+    field = Ast.VarField (Ast.VarFieldContent this (Token.FieldName member) (Token.location member))
+    in Ast.StmtAssign (Ast.StmtAssignContent field init)
 
 codeGenStmtClassMethodsTwoPasses :: Ast.Methods -> CodeGenContext ()
 codeGenStmtClassMethodsTwoPasses methods = do
@@ -125,19 +158,25 @@ codeGenMethods = codeGenMethods' . Data.Map.elems . Ast.actualMethods
 -- outside the class scope, and reads every member through its receiver
 codeGenDataMembers :: Token.ClassName -> Ast.DataMembers -> CodeGenContext ()
 codeGenDataMembers c ds = do
-    types <- mapM codeGenDataMember (Data.Map.elems (Ast.actualDataMembers ds))
+    types <- mapM (codeGenDataMember (barePropertyNames c)) (Data.Map.elems (Ast.actualDataMembers ds))
     ctx <- get
     let known = Data.Map.fromList [ (name, t) | (name, t) <- types, t /= ActualType.Any ]
     put ctx { dataMembers = Data.Map.insert c known (dataMembers ctx) }
 
-codeGenDataMember :: Ast.DataMember -> CodeGenContext (String, ActualType)
-codeGenDataMember d = do
+-- | whether a method body names the class's data members bare ( `x` for
+-- `this.x` ). Not in php : a bare `$x` in a method is always a local, the
+-- property is `$this->x` ( which 'dataMemberType' types )
+barePropertyNames :: Token.ClassName -> Bool
+barePropertyNames c = takeExtension (Location.filename (Token.location (Token.getClassNameToken c))) /= ".php"
+
+codeGenDataMember :: Bool -> Ast.DataMember -> CodeGenContext (String, ActualType)
+codeGenDataMember bare d = do
     let token = Token.getMemberNameToken (Ast.dataMemberName d)
     actualType <- case (Ast.dataMemberInitValue d, Ast.dataMemberNominalType d) of
         (Just init, _) -> inferredActualType <$> codeGenExp init
         (Nothing, Just nominalType) -> inferredActualType <$> codeGenVar nominalType
         (Nothing, Nothing) -> return ActualType.Any
-    void (insertVarWithActualTypeToSymbolTable (Token.VarName token) actualType)
+    if bare then void (insertVarWithActualTypeToSymbolTable (Token.VarName token) actualType) else return ()
     return (Token.content token, actualType)
 
 -- | the type of a field read off a class ( or an instance of it ) : its data
