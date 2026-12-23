@@ -1317,10 +1317,30 @@ codeGenStmtVardecInit' name g = codeGenStmtVardecInit'' name (generatedCfg g) (g
 codeGenStmtVardecInit :: Token.VarName -> Ast.Exp -> CodeGenContext Cfg
 codeGenStmtVardecInit name init = codeGenStmtVardecInit' name =<< codeGenExp init
 
+-- | a declared ( nominal ) type wins over the initializer's type when it
+-- names an import : `String json = event.get( "body" ).asText()` is a
+-- 'java.lang.String', the static type java picks an overload by, while the
+-- initializer's type is only the return type of a 3rd party call. Any other
+-- declared type ( `var`, a name the file does not bind, a class of the file )
+-- leaves the initializer's type as is.
+codeGenStmtVardecInitTyped :: Token.VarName -> Ast.Exp -> Ast.Var -> CodeGenContext Cfg
+codeGenStmtVardecInitTyped name init nominalType = do
+    g <- codeGenExp init
+    declared <- inferredActualType <$> codeGenVar nominalType
+    let actualType = if namesAnImport declared then declared else inferredActualType g
+    codeGenStmtVardecInit'' name (generatedCfg g) (generatedValue g) actualType
+
+namesAnImport :: ActualType -> Bool
+namesAnImport (ActualType.ThirdPartyImport _) = True
+namesAnImport (ActualType.FirstPartyImport _) = True
+namesAnImport (ActualType.FirstPartyDirImport _) = True
+namesAnImport _ = False
+
 codeGenStmtVardec :: Ast.StmtVardecContent -> CodeGenContext Cfg
-codeGenStmtVardec d = case Ast.stmtVardecInitValue d of
-    Nothing -> codeGenStmtVardecNoInit d
-    Just init -> codeGenStmtVardecInit (Ast.stmtVardecName d) init
+codeGenStmtVardec d = case (Ast.stmtVardecInitValue d, Ast.stmtVardecNominalType d) of
+    (Nothing, _) -> codeGenStmtVardecNoInit d
+    (Just init, Nothing) -> codeGenStmtVardecInit (Ast.stmtVardecName d) init
+    (Just init, Just nominalType) -> codeGenStmtVardecInitTyped (Ast.stmtVardecName d) init nominalType
 
 -- | used by codeGenStmtVardecInit''
 createAssignCfg :: Location -> Bitcode.Variable -> Bitcode.Value -> Cfg
