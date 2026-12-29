@@ -98,7 +98,12 @@ codeGenStmtClass stmtClass = do
 -- | the data members' initializers run in a method of their own,
 -- `<dhscanner-instrumentation>[ctor]`, hosted by the class and located
 -- at it : `this.m = init` per initialized member, so an initializer
--- writes its field like any constructor would ( kb_field_write_of_class )
+-- writes its field like any constructor would ( kb_field_write_of_class ).
+-- A member's annotations are written to it first, `this.m = a` per
+-- annotation ( php `#[Locked] public string $m` ) : what a member is
+-- declared with reaches the kb as the values written to it, eg
+-- kb_field_write_of_class( Locked, m, Class ) with the call `Locked()`
+-- resolved to its imported fqn.
 withInitializers :: Ast.StmtClassContent -> Ast.Methods
 withInitializers stmtClass = let
     methods = Ast.actualMethods (Ast.stmtClassMethods stmtClass)
@@ -106,7 +111,7 @@ withInitializers stmtClass = let
     loc = Token.location (Token.getClassNameToken hostingClass)
     name = Token.MethodName (Token.Named "<dhscanner-instrumentation>[ctor]" loc)
     members = Data.Map.elems (Ast.actualDataMembers (Ast.stmtClassDataMembers stmtClass))
-    body = [ initializer loc m init | m <- members, Just init <- [ Ast.dataMemberInitValue m ] ]
+    body = concatMap (memberWrites loc) members
     annotations = case Data.Map.elems methods of { (m:_) -> Ast.hostingClassAnnotations m; [] -> [] }
     ctor = Ast.StmtMethodContent {
         Ast.stmtMethodReturnType = Nothing,
@@ -120,6 +125,10 @@ withInitializers stmtClass = let
         Ast.hostingClassAnnotations = annotations
     }
     in Ast.Methods $ if null body then methods else Data.Map.insert name ctor methods
+
+-- | the member's annotations, then its initial value, each written to it
+memberWrites :: Location -> Ast.DataMember -> [ Ast.Stmt ]
+memberWrites loc m = map (initializer loc m) (Ast.dataMemberAnnotations m ++ maybeToList (Ast.dataMemberInitValue m))
 
 initializer :: Location -> Ast.DataMember -> Ast.Exp -> Ast.Stmt
 initializer loc m init = let
